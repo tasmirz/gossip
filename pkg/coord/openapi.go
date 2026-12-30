@@ -172,6 +172,24 @@ func BuildOpenAPISpec(toolFilter string) map[string]any {
 				"MCP tool: gossip_projects(operation=\"openapi\", tool=\"<tool_name>\")",
 				"CLI: gossip openapi [--tool <tool_name>]",
 			},
+			"local_push_relay": map[string]any{
+				"description": "Zero-friction loopback-only HTTP + WebSocket push relay with 60s ACK-or-ACP escalation (never exposed over LAN/FRP).",
+				"endpoints": []string{
+					"GET /relay/health",
+					"WS /relay/ws/{agent}",
+					"POST /relay/send",
+					"GET /relay/inbox/{agent}?unread=true&mark_read=false&wait=0",
+					"POST /relay/ack/{agent}",
+					"GET /relay/brief/{agent}",
+					"GET /relay/history",
+					"POST /relay/acp/prompt (disabled unless GOSSIP_RELAY_ACP_ARGV is set)",
+				},
+				"cli": []string{
+					"gossip relay-watch --agent <name> [--once] [--codex-thread <uuid>] [--acp \"<cmd>\"]",
+					"gossip hook --agent <name> --format antigravity|claude|codex [--stop-wait 0]",
+					"gossip relay-send --from <name> --to <name> --body \"...\" [--kind handoff]",
+				},
+			},
 			"project_selection_and_join": map[string]any{
 				"inspect":    "Call gossip_projects(operation=\"list\") to view enrolled connections and (on local machines only) local_available projects.",
 				"join_local": "For local_available projects only, ask the human user for explicit permission first, then call gossip_projects(operation=\"join\", project=\"<id_or_name>\", user_permission=true, permission_note=\"...\"). Never auto-join without permission; LAN/FRP connections cannot list or self-join other projects.",

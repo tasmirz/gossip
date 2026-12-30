@@ -46,7 +46,7 @@ func main() {
 
 	cmd := os.Args[1]
 	switch cmd {
-	case "coord-init", "coord-add", "coord-access", "coord-pair", "coord-connect", "coord-frp", "coord-mcp", "coord-mcp-bootstrap", "coord-bootstrap-key", "coord-ui", "coord-serve", "coord-daemon", "coord-migrate", "coord-remote", "coord-connection", "file-edit", "openapi", "coord-openapi":
+	case "coord-init", "coord-add", "coord-access", "coord-pair", "coord-connect", "coord-frp", "coord-mcp", "coord-mcp-bootstrap", "coord-bootstrap-key", "coord-ui", "coord-serve", "coord-daemon", "coord-migrate", "coord-remote", "coord-connection", "file-edit", "openapi", "coord-openapi", "relay-watch", "hook", "relay-send":
 		var err error
 		switch cmd {
 		case "coord-init":
@@ -83,6 +83,12 @@ func main() {
 			err = runCoordConnection(os.Args[2:])
 		case "openapi", "coord-openapi":
 			err = runCoordOpenAPI(os.Args[2:])
+		case "relay-watch":
+			err = runCoordWatch(os.Args[2:])
+		case "hook":
+			err = runCoordHook(os.Args[2:])
+		case "relay-send":
+			err = runCoordRelaySend(os.Args[2:])
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Coordination error: %v\n", err)

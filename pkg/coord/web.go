@@ -59,6 +59,7 @@ type WebHandler struct {
 	localStore               LocalDashboardBackend
 	queryStore               DashboardQueryBackend
 	channelStore             ChannelBackend
+	relay                    *LocalRelay
 	registry                 *DeviceRegistry
 	peerManager              *PeerRuntime
 	profile                  string
@@ -96,6 +97,25 @@ func NewWebHandler(store WebBackend) *WebHandler {
 	qs, _ := store.(DashboardQueryBackend)
 	cs, _ := store.(ChannelBackend)
 	return &WebHandler{store: store, queryStore: qs, channelStore: cs, sessions: map[string]*browserSession{}, allowedHosts: map[string]bool{}, clientProjects: map[string]map[string]bool{}}
+}
+
+// SetRelay attaches a loopback-only local HTTP/WebSocket agent relay to the web handler.
+func (h *WebHandler) SetRelay(r *LocalRelay) {
+	h.relay = r
+}
+
+func (h *WebHandler) ensureRelay() *LocalRelay {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.relay == nil {
+		dir, err := os.UserConfigDir()
+		path := ""
+		if err == nil {
+			path = filepath.Join(dir, "gossip", "relay", "messages.jsonl")
+		}
+		h.relay = NewLocalRelay(path)
+	}
+	return h.relay
 }
 
 // NewWebHandlerWithRegistry gives the loopback dashboard explicit local
@@ -283,6 +303,18 @@ func (h *WebHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") && hasCrossSiteBrowserRequest(r) {
 		http.Error(w, "cross-site API request forbidden", http.StatusForbidden)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/relay/") {
+		if r.TLS != nil || !localHost(r.Host) || !loopbackPeer(r.RemoteAddr) || hasForwardedHeaders(r) || hasCrossSiteBrowserRequest(r) {
+			http.Error(w, "relay is strictly loopback-only", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			http.Error(w, "application/json required", http.StatusForbidden)
+			return
+		}
+		h.ensureRelay().ServeHTTP(w, r)
 		return
 	}
 	if r.Method != "GET" && r.Method != "HEAD" && (!sameOrigin(r) || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")) {
