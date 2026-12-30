@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -62,14 +63,10 @@ func RecommendedPollInterval(idlePolls int, hadActivity bool) (nextIdle int, sec
 	if idlePolls < 0 {
 		idlePolls = 0
 	}
-	nextIdle = idlePolls + 1
-	if nextIdle < idleBackoffThreshold {
-		return nextIdle, minPollIntervalSeconds
-	}
-	shift := nextIdle - idleBackoffThreshold + 1
-	seconds = minPollIntervalSeconds << shift
-	if seconds > maxPollIntervalSeconds || seconds <= 0 {
-		seconds = maxPollIntervalSeconds
+	nextIdle = min(idlePolls, math.MaxInt-1) + 1
+	seconds = minPollIntervalSeconds
+	for poll := idleBackoffThreshold; poll <= nextIdle && seconds < maxPollIntervalSeconds; poll++ {
+		seconds = min(2*seconds, maxPollIntervalSeconds)
 	}
 	return nextIdle, seconds
 }
@@ -207,20 +204,25 @@ type ProjectReplica struct {
 // delta. It is a read protocol for reconnecting caches; it does not grant a
 // replica authority to accept writes or complete attempts.
 func (s *Store) SyncProject(ctx context.Context, project, token string, after int64, limit int) (ProjectSyncFrame, error) {
-	return s.syncProject(ctx, project, token, "", "", after, limit, nil, "")
+	return s.syncProject(ctx, project, token, "", "", after, limit, nil, "", false)
 }
 
 // SyncInbox combines project snapshot, visible events, and bounded message
 // previews in one home transaction for low-token routine check-ins.
 func (s *Store) SyncInbox(ctx context.Context, project, token string, eventAfter, messageAfter int64, limit int) (ProjectSyncFrame, error) {
-	return s.syncProject(ctx, project, token, "", "", eventAfter, limit, &messageAfter, "")
+	return s.syncProject(ctx, project, token, "", "", eventAfter, limit, &messageAfter, "", false)
+}
+
+// PollInbox reads cursor deltas for the background worker.
+func (s *Store) PollInbox(ctx context.Context, project, token string, eventAfter, messageAfter int64, limit int) (ProjectSyncFrame, error) {
+	return s.syncProject(ctx, project, token, "", "", eventAfter, limit, &messageAfter, "", true)
 }
 
 // SyncInboxSinceHash combines project snapshot, visible events, and bounded
 // message previews starting at lastReadHash (1 previous message + newer ones).
 func (s *Store) SyncInboxSinceHash(ctx context.Context, project, token string, eventAfter int64, lastReadHash string, limit int) (ProjectSyncFrame, error) {
 	zero := int64(0)
-	return s.syncProject(ctx, project, token, "", "", eventAfter, limit, &zero, lastReadHash)
+	return s.syncProject(ctx, project, token, "", "", eventAfter, limit, &zero, lastReadHash, false)
 }
 
 // SyncProjectFromReplica records a receipt in the same transaction as the
@@ -250,10 +252,10 @@ func (s *Store) syncProjectFromReplica(ctx context.Context, project, token, repl
 	if err != nil {
 		return ProjectSyncFrame{}, err
 	}
-	return s.syncProject(ctx, project, token, replicaID, fingerprint, after, limit, messageAfter, lastReadHash)
+	return s.syncProject(ctx, project, token, replicaID, fingerprint, after, limit, messageAfter, lastReadHash, false)
 }
 
-func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fingerprint string, after int64, limit int, messageAfter *int64, lastReadHash string) (ProjectSyncFrame, error) {
+func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fingerprint string, after int64, limit int, messageAfter *int64, lastReadHash string, backgroundPoll bool) (ProjectSyncFrame, error) {
 	frame := ProjectSyncFrame{Tasks: TaskPage{Tasks: []Task{}}, Counts: map[string]int{}, Events: []Event{}, EventsAfter: after, HomeInstanceID: s.instanceID}
 	if after < 0 || limit < 1 || limit > 200 {
 		return frame, errors.New("invalid sync cursor or limit")
@@ -267,7 +269,7 @@ func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fing
 	if err != nil {
 		return frame, err
 	}
-	if replicaID != "" {
+	if fingerprint != "" {
 		var allowed int
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM certificate_grants g LEFT JOIN certificate_grant_expirations e ON e.project_id=g.project_id AND e.fingerprint=g.fingerprint WHERE g.project_id=? AND g.fingerprint=? AND (e.expires_at IS NULL OR e.expires_at>?))`, project, fingerprint, time.Now().UnixMilli()).Scan(&allowed)
 		if err != nil {
@@ -276,6 +278,8 @@ func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fing
 		if allowed != 1 {
 			return frame, ErrUnauthorized
 		}
+	}
+	if replicaID != "" {
 		var boundPrincipal, boundFingerprint string
 		err = tx.QueryRowContext(ctx, `SELECT principal_id,certificate_fingerprint FROM project_replicas WHERE project_id=? AND replica_id=?`, project, replicaID).Scan(&boundPrincipal, &boundFingerprint)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -285,7 +289,7 @@ func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fing
 			return frame, ErrConflict
 		}
 	}
-	includeSnapshot := messageAfter == nil || (after == 0 && *messageAfter == 0 && strings.TrimSpace(lastReadHash) == "")
+	includeSnapshot := !backgroundPoll && (messageAfter == nil || (after == 0 && *messageAfter == 0 && strings.TrimSpace(lastReadHash) == ""))
 	if messageAfter != nil {
 		if *messageAfter < 0 {
 			return frame, errors.New("invalid inbox message cursor")
@@ -351,6 +355,9 @@ func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fing
 		if len(frame.InboxMessages) == 0 {
 			frame.NextInboxCursor = *messageAfter
 		}
+	}
+	if messageAfter != nil && !backgroundPoll {
+		nowMs := time.Now().UnixMilli()
 		if etaAt, etaSecs, etaErr := activePeerCheckAfterTx(ctx, tx, project, actor, nowMs); etaErr != nil {
 			return frame, etaErr
 		} else if etaAt > 0 {
@@ -530,7 +537,7 @@ func (s *Store) syncProject(ctx context.Context, project, token, replicaID, fing
 	if !eventByteLimitHit && !frame.EventsMayContinue {
 		frame.NextEventCursor = frame.SnapshotSequence
 	}
-	if messageAfter != nil && (includeSnapshot || frame.ResetRequired) {
+	if messageAfter != nil && !backgroundPoll && (includeSnapshot || frame.ResetRequired) {
 		frame.ContextLinks, err = contextLinksTx(ctx, tx, project, "", "", 100)
 		if err != nil {
 			return frame, err

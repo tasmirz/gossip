@@ -276,6 +276,11 @@ func mcpServer(store Backend, project, token string, keeper *leaseKeeper, outbox
 		hooks.AddAfterInitialize(func(_ context.Context, _ any, request *mcp.InitializeRequest, _ *mcp.InitializeResult) {
 			onInitialize(request.Params.ClientInfo)
 		})
+		hooks.AddBeforeCallTool(func(ctx context.Context, _ any, _ *mcp.CallToolRequest) {
+			if info := server.RequestProtocolInfoFromContext(ctx); info != nil && info.Modern && info.ClientInfo != nil {
+				onInitialize(*info.ClientInfo)
+			}
+		})
 		options = append(options, server.WithHooks(hooks))
 	}
 	srv := server.NewMCPServer("Gossip coordination", "0.1.0", options...)

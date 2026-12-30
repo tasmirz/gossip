@@ -39,9 +39,10 @@ type DeviceConnection struct {
 }
 
 type DeviceRegistry struct {
-	db        *sql.DB
-	configDir string
-	sshPool   *SSHTunnelPool
+	db           *sql.DB
+	configDir    string
+	sshPool      *SSHTunnelPool
+	inboxChanged chan struct{}
 }
 
 func DefaultGossipConfigDir() (string, error) {
@@ -103,7 +104,7 @@ func OpenDeviceRegistry(dir string) (*DeviceRegistry, error) {
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(path, 0600)
 	}
-	return &DeviceRegistry{db: db, configDir: dir, sshPool: NewSSHTunnelPool()}, nil
+	return &DeviceRegistry{db: db, configDir: dir, sshPool: NewSSHTunnelPool(), inboxChanged: make(chan struct{}, 1)}, nil
 }
 
 func ensureDeviceRegistryColumns(db *sql.DB) error {
@@ -193,7 +194,11 @@ func (r *DeviceRegistry) Put(ctx context.Context, c DeviceConnection, token stri
 	if oldSecret != "" && oldSecret != c.SecretID {
 		_ = os.Remove(filepath.Join(r.configDir, "secrets", oldSecret))
 	}
-	return err
+	select {
+	case r.inboxChanged <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 func (r *DeviceRegistry) PrepareLocalProject(ctx context.Context, requestID string, payload any) (string, Credential, string, error) {

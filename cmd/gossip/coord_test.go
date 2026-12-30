@@ -18,14 +18,100 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/tasmirz/gossip/pkg/coord"
-	"path/filepath"
-	"testing"
 )
+
+func TestRegistryMCPFirstInboxStartsPresence(t *testing.T) {
+	if dbPath := os.Getenv("GOSSIP_TEST_FIRST_INBOX_DB"); dbPath != "" {
+		if err := runRegistryCoordMCP(dbPath, "default", nil); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	configHome := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "coord.db")
+	store, err := coord.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, owner, err := store.CreateProject(ctx, "First inbox", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := coord.OpenDeviceRegistry(filepath.Join(configHome, "gossip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	connection := coord.DeviceConnection{Profile: "default", HomeID: store.InstanceID(), ProjectID: project.ID, PrincipalID: owner.PrincipalID, Name: project.Name}
+	if err := registry.Put(ctx, connection, owner.Token); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := client.NewStdioMCPClient(os.Args[0], []string{"GOSSIP_TEST_FIRST_INBOX_DB=" + dbPath, "XDG_CONFIG_HOME=" + configHome}, "-test.run=^TestRegistryMCPFirstInboxStartsPresence$")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initialize := mcp.InitializeRequest{}
+	initialize.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initialize.Params.ClientInfo = mcp.Implementation{Name: "first-inbox-test", Version: "1"}
+	if _, err := peer.Initialize(ctx, initialize); err != nil {
+		t.Fatal(err)
+	}
+	request := mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "gossip_sync", Arguments: map[string]any{"operation": "inbox"}}}
+	reply, err := peer.CallTool(ctx, request)
+	if err != nil || reply.IsError {
+		t.Fatalf("first inbox did not connect: %v %v", reply, err)
+	}
+	for {
+		presence, err := store.ListAgentPresence(ctx, project.ID, owner.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, agent := range presence {
+			if agent.PrincipalID != owner.PrincipalID || !agent.Online {
+				continue
+			}
+			if agent.MCPClientName != "first-inbox-test" || agent.MCPClientVersion != "1" {
+				t.Fatalf("registry did not forward the initialized client identity: %+v", agent)
+			}
+			if err := registry.Put(ctx, connection, "invalid-replacement"); err != nil {
+				t.Fatal(err)
+			}
+			reply, err := peer.CallTool(ctx, request)
+			if err != nil || !reply.IsError {
+				t.Fatalf("MCP reused a cached credential after the registry entry changed: %v", err)
+			}
+			if err := registry.Put(ctx, connection, owner.Token); err != nil {
+				t.Fatal(err)
+			}
+			reply, err = peer.CallTool(ctx, request)
+			if err != nil || reply.IsError {
+				t.Fatalf("MCP did not recover after reconnecting the registry entry: %v", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("first scoped inbox read did not register presence: %+v", presence)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
 
 func TestCoordDefaultOutboxPathIsStableAndCredentialScoped(t *testing.T) {
 	credential := coordCredential{ProjectID: "project-1", PrincipalID: "member-1", Token: "private-token-value"}

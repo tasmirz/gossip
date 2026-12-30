@@ -64,6 +64,7 @@ type rpcRequest struct {
 	After               int64                  `json:"after,omitempty"`
 	Before              int64                  `json:"before,omitempty"`
 	MessageAfter        int64                  `json:"message_after,omitempty"`
+	BackgroundPoll      bool                   `json:"background_poll,omitempty"`
 	LastReadHash        string                 `json:"last_read_hash,omitempty"`
 	CheckAfterSeconds   int                    `json:"check_after_seconds,omitempty"`
 	Mode                string                 `json:"mode,omitempty"`
@@ -722,7 +723,10 @@ func rpcHandler(s *Store, requireTLS bool, pins map[[32]byte]map[string]bool, ce
 				err = ErrUnauthorized
 			} else {
 				fingerprint := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
-				if strings.TrimSpace(q.LastReadHash) != "" {
+				if q.ReplicaID == "" {
+					// Registry workers read cursors without recording an outbox replica receipt.
+					v, err = s.syncProject(ctx, q.Project, token, "", hex.EncodeToString(fingerprint[:]), q.After, q.Limit, &q.MessageAfter, q.LastReadHash, q.BackgroundPoll)
+				} else if strings.TrimSpace(q.LastReadHash) != "" {
 					v, err = s.SyncInboxFromReplicaSinceHash(ctx, q.Project, token, q.ReplicaID, hex.EncodeToString(fingerprint[:]), q.After, q.LastReadHash, q.Limit)
 				} else {
 					v, err = s.SyncInboxFromReplica(ctx, q.Project, token, q.ReplicaID, hex.EncodeToString(fingerprint[:]), q.After, q.MessageAfter, q.Limit)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -229,6 +230,11 @@ func TestRecommendedPollIntervalBackoffAndReset(t *testing.T) {
 	}
 	if idle, got := coord.RecommendedPollInterval(idle, true); idle != 0 || got != 30 {
 		t.Fatalf("activity reset failed: idle=%d got=%d", idle, got)
+	}
+	for _, previous := range []int{62, 63, 64, math.MaxInt} {
+		if next, got := coord.RecommendedPollInterval(previous, false); next < previous || got != 900 {
+			t.Fatalf("long idle interval overflowed: previous=%d next=%d interval=%ds", previous, next, got)
+		}
 	}
 
 	// Verify gossip_sync(operation="inbox") dynamically backs off on idle polls

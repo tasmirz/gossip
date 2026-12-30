@@ -71,13 +71,14 @@ type Plan struct {
 }
 
 type Principal struct {
-	ProjectRole string `json:"project_role,omitempty"`
-	ParentID    string `json:"parent_id,omitempty"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Role        string `json:"role"`
-	ProjectID   string `json:"project_id"`
-	ProjectName string `json:"project_name"`
+	ProjectRole    string `json:"project_role,omitempty"`
+	ParentID       string `json:"parent_id,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Role           string `json:"role"`
+	ProjectID      string `json:"project_id"`
+	ProjectName    string `json:"project_name"`
+	HomeInstanceID string `json:"home_instance_id,omitempty"`
 }
 
 // ListPrincipals returns active project members without credential material.
@@ -127,7 +128,11 @@ func (s *Store) WhoAmI(ctx context.Context, project, token string) (Principal, e
  LEFT JOIN project_role_assignments a ON a.project_id=p.project_id AND a.principal_id=p.id
  LEFT JOIN project_roles r ON r.project_id=a.project_id AND r.id=a.role_id
  LEFT JOIN agent_parent_links l ON l.project_id=p.project_id AND l.child_id=p.id WHERE p.id=? AND j.id=?`, id.ID, project).Scan(&p.ID, &p.Name, &p.Role, &p.ProjectID, &p.ProjectName, &p.ProjectRole, &p.ParentID)
-	return p, err
+	if err != nil {
+		return Principal{}, err
+	}
+	p.HomeInstanceID = s.instanceID
+	return p, nil
 }
 
 func (s *Store) CurrentPlan(ctx context.Context, project, token string) (Plan, error) {

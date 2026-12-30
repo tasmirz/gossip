@@ -13,12 +13,13 @@ import (
 // MCPAdapter owns background renewal for claims made through its server.
 // Close it when its transport exits, before closing the backend.
 type MCPAdapter struct {
-	Server         *server.MCPServer
-	keeper         *leaseKeeper
-	outbox         *Outbox
-	presenceCancel context.CancelFunc
-	presenceDone   chan struct{}
-	presenceOnce   sync.Once
+	Server           *server.MCPServer
+	keeper           *leaseKeeper
+	outbox           *Outbox
+	presenceCancel   context.CancelFunc
+	presenceDone     chan struct{}
+	presenceOnce     sync.Once
+	registerPresence func(MCPClientInfo)
 }
 
 func NewMCPAdapter(store Backend, project, token string) *MCPAdapter {
@@ -39,12 +40,19 @@ func newMCPAdapter(store Backend, project, token string, outbox *Outbox, hostCap
 		return err
 	})
 	a := &MCPAdapter{keeper: k, outbox: outbox}
+	a.registerPresence = func(client MCPClientInfo) {
+		a.startPresence(store, project, token, hostCapabilities, client)
+	}
 	a.Server = mcpServer(store, project, token, k, outbox, func(client mcp.Implementation) {
-		a.presenceOnce.Do(func() {
-			a.startPresence(store, project, token, hostCapabilities, MCPClientInfo{Name: client.Name, Version: client.Version})
-		})
+		a.RegisterPresence(MCPClientInfo{Name: client.Name, Version: client.Version})
 	})
 	return a
+}
+
+// RegisterPresence starts this scoped adapter's heartbeat after its MCP client initializes.
+// A registry router calls it when that client first selects the project.
+func (a *MCPAdapter) RegisterPresence(client MCPClientInfo) {
+	a.presenceOnce.Do(func() { a.registerPresence(client) })
 }
 
 // NewMCPAdapterWithOutbox enables explicit queued messages on this adapter.
@@ -57,6 +65,7 @@ func NewMCPAdapterWithOutbox(store Backend, project, token string, outbox *Outbo
 	return NewMCPAdapter(store, project, token)
 }
 func (a *MCPAdapter) Close() {
+	a.presenceOnce.Do(func() {})
 	if a.presenceCancel != nil {
 		a.presenceCancel()
 		<-a.presenceDone

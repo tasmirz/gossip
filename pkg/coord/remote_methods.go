@@ -263,6 +263,9 @@ func (r *Remote) SyncProject(c context.Context, p, t string, after int64, n int)
 func (r *Remote) SyncInbox(c context.Context, p, t string, eventAfter, messageAfter int64, n int) (ProjectSyncFrame, error) {
 	return remoteCall[ProjectSyncFrame](c, r, t, rpcRequest{Operation: "project.inbox", Project: p, ReplicaID: r.replicaID, After: eventAfter, MessageAfter: messageAfter, Limit: n})
 }
+func (r *Remote) PollInbox(c context.Context, p, t string, eventAfter, messageAfter int64, n int) (ProjectSyncFrame, error) {
+	return remoteCall[ProjectSyncFrame](c, r, t, rpcRequest{Operation: "project.inbox", Project: p, After: eventAfter, MessageAfter: messageAfter, Limit: n, BackgroundPoll: true})
+}
 func (r *Remote) SyncInboxSinceHash(c context.Context, p, t string, eventAfter int64, lastReadHash string, n int) (ProjectSyncFrame, error) {
 	return remoteCall[ProjectSyncFrame](c, r, t, rpcRequest{Operation: "project.inbox", Project: p, ReplicaID: r.replicaID, After: eventAfter, LastReadHash: lastReadHash, Limit: n})
 }

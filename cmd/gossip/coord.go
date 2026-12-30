@@ -524,54 +524,73 @@ func runRegistryCoordMCP(dbPath, defaultProfile string, hostCapabilities []strin
 		WhoAmI(context.Context, string, string) (coord.Principal, error)
 	}
 	type cachedAdapter struct {
-		adapter *coord.MCPAdapter
-		backend registryBackend
-		token   string
+		adapter    *coord.MCPAdapter
+		backend    registryBackend
+		connection coord.DeviceConnection
+		token      string
 	}
 	var mu sync.Mutex
 	cache := map[string]cachedAdapter{}
+	closeAdapter := func(v cachedAdapter) {
+		v.adapter.Close()
+		if r, ok := v.backend.(interface{ CloseIdleConnections() }); ok {
+			r.CloseIdleConnections()
+		}
+	}
 	closeAll := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, v := range cache {
-			v.adapter.Close()
-			if r, ok := v.backend.(interface{ CloseIdleConnections() }); ok {
-				r.CloseIdleConnections()
-			}
+			closeAdapter(v)
 		}
 	}
 	defer closeAll()
 	keyFor := func(c coord.DeviceConnection) string {
 		return c.Profile + "\x00" + c.HomeID + "\x00" + c.ProjectID + "\x00" + c.PrincipalID
 	}
-	open := func(c coord.DeviceConnection, token string) (cachedAdapter, error) {
+	open := func(ctx context.Context, c coord.DeviceConnection, token string) (cachedAdapter, error) {
 		key := keyFor(c)
 		mu.Lock()
 		defer mu.Unlock()
 		if a, ok := cache[key]; ok {
-			return a, nil
+			if a.connection == c && a.token == token {
+				return a, nil
+			}
+			delete(cache, key)
+			closeAdapter(a)
 		}
 		var backend registryBackend
 		if c.Endpoint == "" {
 			backend = local
 		} else {
-			backend, err = registry.DialRemote(context.Background(), c)
+			remote, err := registry.DialRemote(ctx, c)
 			if err != nil {
 				return cachedAdapter{}, fmt.Errorf("connect to %s: %w", c.Name, err)
 			}
+			backend = remote
+			defer func() {
+				if _, ok := cache[key]; !ok {
+					remote.CloseIdleConnections()
+				}
+			}()
 		}
-		valid, e := backend.CredentialValid(context.Background(), c.ProjectID, token)
-		if e != nil {
-			return cachedAdapter{}, e
-		}
-		if !valid {
-			return cachedAdapter{}, fmt.Errorf("stored project credential for %q is revoked or invalid", c.Name)
-		}
-		frame, e := backend.SyncProject(context.Background(), c.ProjectID, token, 0, 1)
+		actor, e := backend.WhoAmI(ctx, c.ProjectID, token)
 		if e != nil {
 			return cachedAdapter{}, fmt.Errorf("verify project-scoped read for %q: %w", c.Name, e)
 		}
-		if frame.HomeInstanceID != c.HomeID {
+		if actor.ID != c.PrincipalID {
+			return cachedAdapter{}, fmt.Errorf("stored credential identifies a different principal for %q: %w", c.Name, coord.ErrUnauthorized)
+		}
+		homeID := actor.HomeInstanceID
+		if homeID == "" {
+			// Older coordinators only return their instance ID in project sync.
+			frame, err := backend.SyncProject(ctx, c.ProjectID, token, 0, 1)
+			if err != nil {
+				return cachedAdapter{}, fmt.Errorf("verify home for %q: %w", c.Name, err)
+			}
+			homeID = frame.HomeInstanceID
+		}
+		if homeID != c.HomeID {
 			return cachedAdapter{}, fmt.Errorf("trusted home identity changed for %q; remove or re-pair the connection", c.Name)
 		}
 		var box *coord.Outbox
@@ -588,24 +607,33 @@ func runRegistryCoordMCP(dbPath, defaultProfile string, hostCapabilities []strin
 			}
 			return cachedAdapter{}, e
 		}
-		v := cachedAdapter{adapter: adapter, backend: backend, token: token}
+		v := cachedAdapter{adapter: adapter, backend: backend, connection: c, token: token}
 		cache[key] = v
 		return v, nil
+	}
+	registerPresence := func(ctx context.Context, adapter *coord.MCPAdapter) {
+		// The stdio session exposes client metadata for both initialize-based and
+		// request-scoped MCP versions.
+		if session, ok := server.ClientSessionFromContext(ctx).(server.SessionWithClientInfo); ok && session.Initialized() {
+			client := session.GetClientInfo()
+			adapter.RegisterPresence(coord.MCPClientInfo{Name: client.Name, Version: client.Version})
+		}
 	}
 	resolve := func(ctx context.Context, profile, project, checkout string) (*server.MCPServer, error) {
 		c, token, e := registry.Resolve(ctx, profile, project, checkout)
 		if e != nil {
 			return nil, e
 		}
-		v, e := open(c, token)
+		v, e := open(ctx, c, token)
 		if e != nil {
 			return nil, e
 		}
+		registerPresence(ctx, v.adapter)
 		return v.adapter.Server, nil
 	}
 	projects := func(ctx context.Context) (any, error) {
 		return listRegistryProjectsSnapshot(ctx, registry, local, defaultProfile, func(c coord.DeviceConnection, token string) error {
-			_, oe := open(c, token)
+			_, oe := open(ctx, c, token)
 			return oe
 		})
 	}
@@ -617,7 +645,7 @@ func runRegistryCoordMCP(dbPath, defaultProfile string, hostCapabilities []strin
 		if err != nil {
 			return nil, err
 		}
-		adapter, err := open(c, token)
+		adapter, err := open(ctx, c, token)
 		if err != nil {
 			return nil, err
 		}
@@ -628,6 +656,7 @@ func runRegistryCoordMCP(dbPath, defaultProfile string, hostCapabilities []strin
 		if actor.ID != c.PrincipalID {
 			return nil, coord.ErrUnauthorized
 		}
+		registerPresence(ctx, adapter.adapter)
 		return registry.ServiceInbox(ctx, c, dismiss)
 	}
 	srv := coord.RegistryMCPServerWithOptions(coord.RegistryMCPOptions{

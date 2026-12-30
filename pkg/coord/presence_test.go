@@ -128,6 +128,12 @@ func TestAgentPresenceCapabilitiesAreAuthenticatedLabeledAndReplaceable(t *testi
 }
 
 func TestMCPAdapterHeartbeatEndsOnClose(t *testing.T) {
+	for _, version := range []string{mcp.LATEST_LEGACY_PROTOCOL_VERSION, mcp.LATEST_PROTOCOL_VERSION} {
+		t.Run(version, func(t *testing.T) { testMCPAdapterHeartbeatEndsOnClose(t, version) })
+	}
+}
+
+func testMCPAdapterHeartbeatEndsOnClose(t *testing.T, version string) {
 	store, _, project, _, worker := setup(t)
 	adapter, err := coord.NewMCPAdapterWithHostCapabilities(store, project.ID, worker.Token, nil, []string{"interrupt", "notification"})
 	if err != nil {
@@ -152,10 +158,16 @@ func TestMCPAdapterHeartbeatEndsOnClose(t *testing.T) {
 		}
 	}
 	initialize := mcp.InitializeRequest{}
-	initialize.Params.ProtocolVersion = "2025-11-25"
+	initialize.Params.ProtocolVersion = version
 	initialize.Params.ClientInfo = mcp.Implementation{Name: "presence-test", Version: "1"}
 	if _, err = clientConn.Initialize(ctx, initialize); err != nil {
 		t.Fatal(err)
+	}
+	if mcp.IsModernProtocol(version) {
+		reply, err := clientConn.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "gossip_sync", Arguments: map[string]any{"operation": "inbox"}}})
+		if err != nil || reply.IsError {
+			t.Fatalf("first scoped inbox call failed: %v %v", reply, err)
+		}
 	}
 	deadline := time.Now().Add(time.Second)
 	foundOnline := false

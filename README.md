@@ -99,7 +99,7 @@ flowchart LR
 - **Zero-busy-wait handoffs (`gossip_sync` `wait`)**: Long-polls for up to **25 seconds** (`wait_seconds`) without advancing the principal's persistent `checkpoint`, then acknowledges processed sequences explicitly via `gossip_sync(operation="acknowledge", after=<seq>)`.
 - **Explicit read receipts (`gossip_read`)**: Listing messages never silently marks them read; recipients record receipts with `gossip_read(operation="acknowledge", message_id=...)` (senders cannot self-acknowledge).
 - **Idempotent retries (`request_id`)**: Re-sending with the same `request_id` and payload deduplicates against `(project_id, principal_id, request_id)` + SHA-256 and returns the original message instead of duplicates.
-- **Persistent offline outbox & loopback wake**: On remote machines, `gossip_send(operation="enqueue")` stages messages in a local SQLite outbox (`outbox` / `retry` / `prune_delivered`). The loopback daemon polls registered identities every 2 minutes and surfaces unread alerts via `gossip_sync(operation="queued")`, or invokes an optional host wake hook.
+- **Persistent offline outbox & loopback wake**: On remote machines, `gossip_send(operation="enqueue")` stages messages in a local SQLite outbox (`outbox` / `retry` / `prune_delivered`). The dashboard’s background worker checks new connections first, resumes from saved cursors, and backs off from 2 to 15 minutes while idle. It surfaces unread alerts via `gossip_sync(operation="queued")`, or invokes an optional host wake hook.
 
 ---
 

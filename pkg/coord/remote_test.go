@@ -194,6 +194,26 @@ func TestRemoteMutualTLSResearchHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("background inbox on first connection", func(t *testing.T) {
+		message, err := s.SendMessage(ctx, p.ID, owner.Token, worker.PrincipalID, "", "Pending work", "Check the assigned scope")
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := remote.PollInbox(ctx, p.ID, worker.Token, 0, 0, 25)
+		if err != nil || frame.HomeInstanceID != s.InstanceID() || len(frame.InboxMessages) != 1 || frame.InboxMessages[0].ID != message.ID {
+			t.Fatalf("first inbox poll did not load the pending message: %+v %v", frame.InboxMessages, err)
+		}
+		if frame.Plan != nil || len(frame.Tasks.Tasks) != 0 {
+			t.Fatal("background poll included a full project snapshot")
+		}
+		replicas, err := s.ListProjectReplicas(ctx, p.ID, owner.Token)
+		if err != nil || len(replicas) != 0 {
+			t.Fatalf("background read created a replica receipt: %v %v", replicas, err)
+		}
+		if _, err := unlisted.PollInbox(ctx, p.ID, worker.Token, 0, 0, 25); !errors.Is(err, coord.ErrUnauthorized) {
+			t.Fatalf("inbox accepted an ungranted certificate: %v", err)
+		}
+	})
 	credentialValid, err := remote.CredentialValid(ctx, p.ID, worker.Token)
 	if err != nil || !credentialValid {
 		t.Fatalf("TLS credential validation did not recognize an active project member: valid=%v err=%v", credentialValid, err)
